@@ -228,6 +228,7 @@ async function removeVideo(page: Page, videoIndex: number): Promise<string> {
   }
 
   const video = videos[videoIndex];
+  const initialCount = videos.length;
 
   // Get video title before removal
   const title = await video.$eval(
@@ -255,26 +256,30 @@ async function removeVideo(page: Page, videoIndex: number): Promise<string> {
   await page.waitForTimeout(500);
 
   // Click "Remove from Watch Later" option
-  const removeOption = await page.$(
-    'ytd-menu-service-item-renderer:has-text("Remove from"), tp-yt-paper-listbox ytd-menu-service-item-renderer'
-  );
-
-  if (!removeOption) {
-    // Try alternative selector
-    const menuItems = await page.$$("ytd-menu-service-item-renderer");
-    for (const item of menuItems) {
-      const text = await item.textContent();
-      if (text?.toLowerCase().includes("remove from")) {
-        await item.click();
-        await page.waitForTimeout(500);
-        return title;
-      }
+  const menuItems = await page.$$("ytd-menu-service-item-renderer");
+  let clicked = false;
+  for (const item of menuItems) {
+    const text = await item.textContent();
+    if (text?.toLowerCase().includes("remove from")) {
+      await item.click();
+      clicked = true;
+      break;
     }
+  }
+
+  if (!clicked) {
     throw new Error(`Could not find 'Remove from Watch Later' option`);
   }
 
-  await removeOption.click();
-  await page.waitForTimeout(500);
+  // Wait for the video to be removed from the DOM
+  await page.waitForFunction(
+    (expectedCount) => {
+      const currentVideos = document.querySelectorAll("ytd-playlist-video-renderer");
+      return currentVideos.length < expectedCount;
+    },
+    initialCount,
+    { timeout: 5000 }
+  );
 
   return title;
 }
