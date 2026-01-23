@@ -1,11 +1,13 @@
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { homedir } from "os";
-import { existsSync } from "fs";
+import { existsSync, mkdirSync } from "fs";
+import { join } from "path";
 
 interface Config {
   keep: number;
   dryRun: boolean;
-  chromeProfilePath: string;
+  login: boolean;
+  dataDir: string;
 }
 
 interface VideoInfo {
@@ -13,10 +15,13 @@ interface VideoInfo {
   title: string;
 }
 
+const STATE_FILE = "auth-state.json";
+
 function parseArgs(): Config {
   const args = process.argv.slice(2);
   let keep: number | null = null;
   let dryRun = false;
+  let login = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -29,41 +34,49 @@ function parseArgs(): Config {
       keep = parseInt(value);
     } else if (arg === "--dry-run") {
       dryRun = true;
+    } else if (arg === "--login") {
+      login = true;
     } else if (arg === "--help" || arg === "-h") {
       printUsage();
       process.exit(0);
     }
   }
 
-  if (keep === null) {
-    console.error("Error: --keep is required");
+  if (!login && keep === null) {
+    console.error("Error: --keep is required (unless using --login)");
     printUsage();
     process.exit(1);
   }
 
-  if (keep < 0) {
+  if (keep !== null && keep < 0) {
     console.error("Error: --keep must be a positive number");
     process.exit(1);
   }
 
-  const defaultProfilePath = `${homedir()}/.config/google-chrome/Default`;
-  const chromeProfilePath =
-    process.env.CHROME_PROFILE_PATH || defaultProfilePath;
+  const dataDir = process.env.YT_DATA_DIR || join(homedir(), ".youtube-automations");
 
-  return { keep, dryRun, chromeProfilePath };
+  return { keep: keep ?? 0, dryRun, login, dataDir };
 }
 
 function printUsage(): void {
   console.log(`
 Usage: bun run src/clean-watch-later.ts --keep <number> [--dry-run]
+       bun run src/clean-watch-later.ts --login
 
 Arguments:
-  --keep, -k <number>  Number of videos to keep (required)
+  --keep, -k <number>  Number of videos to keep (required for cleanup)
   --dry-run            Show what would be removed without removing
+  --login              Open browser to log in to YouTube (run this first)
   --help, -h           Show this help message
 
 Environment variables:
-  CHROME_PROFILE_PATH  Path to Chrome profile (default: ~/.config/google-chrome/Default)
+  YT_DATA_DIR          Directory for storing auth state (default: ~/.youtube-automations)
+
+First time setup:
+  1. Run with --login to authenticate with YouTube
+  2. Log in to your Google account in the browser window
+  3. Close the browser when done
+  4. Run with --keep to clean your Watch Later
 `);
 }
 
@@ -72,20 +85,67 @@ function log(message: string): void {
   console.log(`[${timestamp}] ${message}`);
 }
 
-async function setupBrowser(profilePath: string): Promise<Browser> {
-  if (!existsSync(profilePath)) {
-    throw new Error(`Chrome profile not found at: ${profilePath}`);
+async function loginFlowWithSave(config: Config): Promise<void> {
+  log("Starting login flow...");
+  log("A browser window will open. Please log in to YouTube.");
+
+  if (!existsSync(config.dataDir)) {
+    mkdirSync(config.dataDir, { recursive: true });
   }
 
-  log(`Using Chrome profile: ${profilePath}`);
-
-  const browser = await chromium.launchPersistentContext(profilePath, {
-    headless: true,
-    channel: "chrome",
+  const browser = await chromium.launch({
+    headless: false,
     args: ["--disable-blink-features=AutomationControlled"],
   });
 
-  return browser as unknown as Browser;
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  await page.goto("https://www.youtube.com");
+
+  log("");
+  log("=".repeat(50));
+  log("Please log in to YouTube in the browser window.");
+  log("After logging in successfully, press Enter here to save session.");
+  log("=".repeat(50));
+  log("");
+
+  // Wait for user to press Enter
+  await new Promise<void>((resolve) => {
+    process.stdin.once("data", () => resolve());
+  });
+
+  // Save the storage state
+  const statePath = join(config.dataDir, STATE_FILE);
+  await context.storageState({ path: statePath });
+  log(`Session saved to: ${statePath}`);
+
+  await browser.close();
+  log("Login complete! You can now run the script with --keep to clean your Watch Later.");
+}
+
+async function setupBrowser(config: Config): Promise<{ browser: Browser; context: BrowserContext }> {
+  const statePath = join(config.dataDir, STATE_FILE);
+
+  if (!existsSync(statePath)) {
+    throw new Error(
+      `No saved session found. Run with --login first to authenticate.\n` +
+      `Expected state file at: ${statePath}`
+    );
+  }
+
+  log(`Loading saved session from: ${statePath}`);
+
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--disable-blink-features=AutomationControlled"],
+  });
+
+  const context = await browser.newContext({
+    storageState: statePath,
+  });
+
+  return { browser, context };
 }
 
 async function navigateToWatchLater(page: Page): Promise<void> {
@@ -93,6 +153,15 @@ async function navigateToWatchLater(page: Page): Promise<void> {
   await page.goto("https://www.youtube.com/playlist?list=WL", {
     waitUntil: "networkidle",
   });
+
+  // Check if we're logged in by looking for the avatar or sign-in button
+  const signInButton = await page.$('a[href*="accounts.google.com"]');
+  if (signInButton) {
+    throw new Error(
+      "Not logged in to YouTube. Session may have expired.\n" +
+      "Run with --login to re-authenticate."
+    );
+  }
 
   // Wait for the playlist to load
   await page.waitForSelector("ytd-playlist-video-renderer", { timeout: 30000 });
@@ -210,23 +279,18 @@ async function removeVideo(page: Page, videoIndex: number): Promise<string> {
   return title;
 }
 
-async function main(): Promise<void> {
-  const config = parseArgs();
-
+async function cleanWatchLater(config: Config): Promise<void> {
   log("=".repeat(50));
   log("YouTube Watch Later Cleaner");
   log("=".repeat(50));
   log(`Keep: ${config.keep} videos`);
   log(`Dry run: ${config.dryRun}`);
-  log(`Chrome profile: ${config.chromeProfilePath}`);
   log("=".repeat(50));
 
-  let browser: Browser | null = null;
+  const { browser, context } = await setupBrowser(config);
 
   try {
-    browser = await setupBrowser(config.chromeProfilePath);
-    const pages = (browser as any).pages();
-    const page: Page = pages.length > 0 ? pages[0] : await (browser as any).newPage();
+    const page = await context.newPage();
 
     await navigateToWatchLater(page);
 
@@ -283,14 +347,24 @@ async function main(): Promise<void> {
     log(`Successfully removed ${videosToRemove} videos`);
     log(`${config.keep} videos remaining in Watch Later`);
     log("=".repeat(50));
+  } finally {
+    await browser.close();
+  }
+}
+
+async function main(): Promise<void> {
+  const config = parseArgs();
+
+  try {
+    if (config.login) {
+      await loginFlowWithSave(config);
+    } else {
+      await cleanWatchLater(config);
+    }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     log(`Fatal error: ${errorMessage}`);
     process.exit(1);
-  } finally {
-    if (browser) {
-      await (browser as any).close();
-    }
   }
 }
 
