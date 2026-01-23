@@ -1,0 +1,14 @@
+{
+  "name": "youtube-automations",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "clean-watch-later": "bun run src/clean-watch-later.ts"
+  },
+  "dependencies": {
+    "playwright": "^1.40.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0"
+  }
+}
