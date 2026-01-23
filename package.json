@@ -2,7 +2,11 @@
   "name": "youtube-automations",
   "version": "1.0.0",
   "type": "module",
+  "bin": {
+    "youtube": "./src/cli.ts"
+  },
   "scripts": {
+    "youtube": "bun run src/cli.ts",
     "clean-watch-later": "bun run src/clean-watch-later.ts"
   },
   "dependencies": {

@@ -9,9 +9,12 @@ import {
   removeVideoFromPlaylist,
 } from "./lib/youtube-utils";
 
-interface Config {
+export interface ClearConfig {
   threshold: number;
   dryRun: boolean;
+}
+
+interface Config extends ClearConfig {
   login: boolean;
   dataDir: string;
 }
@@ -132,6 +135,11 @@ async function removeVideoByTitle(page: Page, targetTitle: string): Promise<bool
   return false;
 }
 
+export async function runClear(config: ClearConfig): Promise<void> {
+  const dataDir = getDataDir();
+  return removeWatchedVideos({ ...config, login: false, dataDir });
+}
+
 async function removeWatchedVideos(config: Config): Promise<void> {
   log("=".repeat(50));
   log("YouTube Watch Later - Remove Watched Videos");
@@ -221,4 +229,6 @@ async function main(): Promise<void> {
   }
 }
 
-main();
+if (import.meta.main) {
+  main();
+}

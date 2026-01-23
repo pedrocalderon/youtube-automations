@@ -9,9 +9,12 @@ import {
   removeVideoFromPlaylist,
 } from "./lib/youtube-utils";
 
-interface Config {
+export interface PruneConfig {
   keep: number;
   dryRun: boolean;
+}
+
+interface Config extends PruneConfig {
   login: boolean;
   dataDir: string;
 }
@@ -122,6 +125,11 @@ async function removeVideo(page: Page, videoIndex: number): Promise<string> {
   return title;
 }
 
+export async function runPrune(config: PruneConfig): Promise<void> {
+  const dataDir = getDataDir();
+  return cleanWatchLater({ ...config, login: false, dataDir });
+}
+
 async function cleanWatchLater(config: Config): Promise<void> {
   log("=".repeat(50));
   log("YouTube Watch Later Cleaner");
@@ -214,4 +222,6 @@ async function main(): Promise<void> {
   }
 }
 
-main();
+if (import.meta.main) {
+  main();
+}
